@@ -1,0 +1,10 @@
+fastai
+ultralytics
+torch
+torchvision
+pandas
+pillow
+opencv-python
+matplotlib
+tqdm
+jupyter
