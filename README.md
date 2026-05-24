@@ -22,6 +22,7 @@ This is an applied ML workspace for local experimentation on a Mac, not a produc
 ├── models/
 │   ├── eagle_detector_resnet18.pkl
 │   ├── eagle_detector_resnet18_roi.pkl
+│   ├── eagle_detector_resnet18_auto_roi.pkl
 │   └── yolo11n.pt
 ├── notebooks/            # exploratory notebook exports / experiments
 ├── scripts/              # runnable training, inference, and utility scripts
@@ -43,7 +44,8 @@ If PyTorch install resolution is awkward on Apple Silicon, install the current m
 ## Model Locations
 
 - Fastai full-image classifier export: `models/eagle_detector_resnet18.pkl`
-- Fastai perch ROI classifier export: `models/eagle_detector_resnet18_roi.pkl`
+- Current fastai auto-ROI classifier export: `models/eagle_detector_resnet18_auto_roi.pkl`
+- Older/manual ROI classifier export, if present: `models/eagle_detector_resnet18_roi.pkl`
 - YOLO base checkpoint: `models/yolo11n.pt`
 - Trained YOLO perch detector: `runs/detect/train-2/weights/best.pt`
 
@@ -90,12 +92,12 @@ Train the YOLO perch detector:
 yolo detect train model=models/yolo11n.pt data=data/perch_yolo/perch.yaml imgsz=640 epochs=50
 ```
 
-Train the fastai ROI classifier:
+Train or refresh the fastai ROI classifier:
 
 ```bash
 python scripts/train_eagle_detector.py \
-  --data data/roi_pool \
-  --output models/eagle_detector_resnet18_roi.pkl \
+  --data data/auto_roi_pool \
+  --output models/eagle_detector_resnet18_auto_roi.pkl \
   --epochs 5
 ```
 
