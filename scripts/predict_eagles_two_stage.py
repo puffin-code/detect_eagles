@@ -1,181 +1,343 @@
 from pathlib import Path
 import argparse
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from datetime import datetime
+import os
+import sys
+import tempfile
+
 import pandas as pd
-from PIL import Image
+from PIL import ExifTags, Image, ImageDraw
+from tqdm import tqdm
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
+EXIF_DATETIME_TAGS = {
+    "DateTimeOriginal",
+    "DateTimeDigitized",
+    "DateTime",
+}
+
+
+@contextmanager
+def suppress_output(enabled=True):
+    if not enabled:
+        yield
+        return
+
+    with open(os.devnull, "w") as devnull:
+        with redirect_stdout(devnull), redirect_stderr(devnull):
+            yield
+
+
+def project_path(path):
+    """Resolve relative CLI paths from the project root."""
+    if path is None:
+        return None
+
+    path = Path(path).expanduser()
+    if path.is_absolute():
+        return path
+    return PROJECT_ROOT / path
+
+
+def default_output_dir():
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return PROJECT_ROOT / "runs" / "inference" / timestamp
+
+
+def configure_matplotlib_cache():
+    cache_dir = Path(tempfile.gettempdir()) / "eagle_observatory_mpl"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("MPLCONFIGDIR", str(cache_dir))
+
+
+def latest_yolo_model():
+    candidates = sorted(
+        (PROJECT_ROOT / "runs" / "detect").glob("train*/weights/best.pt"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    if candidates:
+        return candidates[0]
+    return PROJECT_ROOT / "runs" / "detect" / "train-2" / "weights" / "best.pt"
 
 
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Run YOLO perch detection followed by fastai ROI eagle classification."
     )
-    parser.add_argument("--source", type=Path, default=PROJECT_ROOT / "data/pool/no_eagle")
-    parser.add_argument("--yolo-model", type=Path, default=PROJECT_ROOT / "runs/detect/train-2/weights/best.pt")
-    parser.add_argument("--fastai-model", type=Path, default=PROJECT_ROOT / "models/eagle_detector_resnet18_roi.pkl")
-    parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "runs/two_stage_predictions")
-    parser.add_argument("--imgsz", type=int, default=640)
-    parser.add_argument("--conf", type=float, default=0.1)
-    parser.add_argument("--pad", type=int, default=40)
+    parser.add_argument("--source", type=Path, required=True, help="Image file or folder of images.")
+    parser.add_argument("--output", type=Path, default=None, help="Output folder. Defaults to runs/inference/YYYYMMDD_HHMMSS.")
+    parser.add_argument("--yolo-model", type=Path, default=latest_yolo_model())
+    parser.add_argument("--classifier", type=Path, default=PROJECT_ROOT / "models/eagle_detector_resnet18_auto_roi.pkl")
+    parser.add_argument("--conf", type=float, default=0.1, help="YOLO perch detection confidence threshold.")
+    parser.add_argument("--threshold", type=float, default=0.5, help="Eagle probability threshold for eagle_present.")
+    parser.add_argument("--pad", type=int, default=40, help="Pixels to pad around the detected perch box.")
+    parser.add_argument("--imgsz", type=int, default=640, help="YOLO inference image size.")
+    parser.add_argument("--save-annotated", action="store_true", help="Save full-size images with the selected perch box drawn.")
+    parser.add_argument("--recursive", action="store_true", help="Process image folders recursively.")
+    parser.add_argument(
+        "--delete-source-after-crop",
+        action="store_true",
+        help="Delete each source image after its ROI crop is saved. Use only after backing up raw images.",
+    )
+    parser.add_argument("--progress", choices=["auto", "on", "off"], default="off")
+    parser.add_argument("--model-output", choices=["quiet", "on"], default="quiet")
     return parser.parse_args()
 
 
-args = parse_args()
-SOURCE = args.source
-YOLO_MODEL = args.yolo_model
-FASTAI_MODEL = args.fastai_model
-OUT_DIR = args.output
-CROP_DIR = OUT_DIR / "crops"
-CROP_DIR.mkdir(parents=True, exist_ok=True)
+def iter_images(source, recursive=False):
+    if source.is_file():
+        if source.suffix.lower() not in IMAGE_SUFFIXES:
+            raise ValueError(f"Unsupported image file type: {source}")
+        return [source]
 
-# -----------------------
-# Load models
-# -----------------------
-from ultralytics import YOLO
-from fastai.vision.all import load_learner
+    if not source.is_dir():
+        raise FileNotFoundError(f"Source does not exist: {source}")
 
-perch_model = YOLO(str(YOLO_MODEL))
-eagle_model = load_learner(FASTAI_MODEL)
-
-rows = []
-
-# -----------------------
-# Predict
-# -----------------------
-files = sorted([
-        p for p in SOURCE.iterdir()
-        if p.suffix.lower() in [".jpg", ".jpeg"]
-])
-
-for img_path in files:
-    img = Image.open(img_path).convert("RGB")
-
-    yolo_results = perch_model.predict(
-        source=str(img_path),
-        imgsz=args.imgsz,
-        conf=args.conf,
-        verbose=False,
+    pattern = "**/*" if recursive else "*"
+    return sorted(
+        path for path in source.glob(pattern)
+        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
     )
 
-    boxes = yolo_results[0].boxes
 
-    if boxes is None or len(boxes) == 0:
-        rows.append({
-            "file": img_path.name,
-            "perch_found": False,
-            "perch_conf": None,
-            "pred": None,
-            "eagle_prob": None,
-            "no_eagle_prob": None,
-            "crop_path": None,
-        })
-        continue
+def parse_exif_datetime(value):
+    if not value:
+        return None
+    if isinstance(value, bytes):
+        value = value.decode(errors="ignore")
+    value = str(value).strip()
+    for fmt in ("%Y:%m:%d %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(value, fmt).isoformat(sep=" ")
+        except ValueError:
+            pass
+    return value
 
-    # Use the highest-confidence perch proposal as the ROI.
-    confs = boxes.conf.cpu().numpy()
-    best_i = confs.argmax()
-    best_box = boxes.xyxy[best_i].cpu().numpy()
-    perch_conf = float(confs[best_i])
-    x1, y1, x2, y2 = [int(v) for v in best_box]
 
-    # Ensure proper coordinate order
+def image_timestamp(image_path):
+    try:
+        with Image.open(image_path) as img:
+            exif = img.getexif()
+            for tag_id, value in exif.items():
+                tag_name = ExifTags.TAGS.get(tag_id, tag_id)
+                if tag_name in EXIF_DATETIME_TAGS:
+                    parsed = parse_exif_datetime(value)
+                    if parsed:
+                        return parsed
+    except Exception:
+        pass
+
+    return datetime.fromtimestamp(image_path.stat().st_mtime).isoformat(sep=" ")
+
+
+def empty_result(image_path):
+    return {
+        "source_image": str(image_path),
+        "timestamp": image_timestamp(image_path),
+        "perch_found": False,
+        "perch_conf": None,
+        "bbox_left": None,
+        "bbox_top": None,
+        "bbox_right": None,
+        "bbox_bottom": None,
+        "crop_path": None,
+        "predicted_label": None,
+        "eagle_prob": None,
+        "no_eagle_prob": None,
+        "eagle_present": False,
+    }
+
+
+def padded_box(box, image_size, pad):
+    x1, y1, x2, y2 = [int(v) for v in box]
     left = min(x1, x2)
     right = max(x1, x2)
     top = min(y1, y2)
     bottom = max(y1, y2)
+    width, height = image_size
+    return (
+        max(0, left - pad),
+        max(0, top - pad),
+        min(width, right + pad),
+        min(height, bottom + pad),
+    )
 
-    pad = args.pad
-    left = max(0, left - pad)
-    top = max(0, top - pad)
-    right = min(img.width, right + pad)
-    bottom = min(img.height, bottom + pad)
 
-    # Skip invalid boxes
+def unique_output_path(directory, image_path):
+    stem = image_path.stem
+    suffix = image_path.suffix.lower()
+    candidate = directory / f"{stem}{suffix}"
+    counter = 2
+    while candidate.exists():
+        candidate = directory / f"{stem}_{counter}{suffix}"
+        counter += 1
+    return candidate
+
+
+def save_annotated_image(img, box, out_path, label):
+    annotated = img.copy()
+    draw = ImageDraw.Draw(annotated)
+    draw.rectangle(box, outline="red", width=4)
+    draw.text((box[0] + 6, max(0, box[1] - 18)), label, fill="red")
+    annotated.save(out_path)
+
+
+def predict_image(
+    image_path,
+    perch_model,
+    eagle_model,
+    crop_dir,
+    annotated_dir=None,
+    conf=0.1,
+    threshold=0.5,
+    pad=40,
+    imgsz=640,
+    quiet_models=True,
+):
+    """Predict one image and return a CSV-ready result row."""
+    result = empty_result(image_path)
+
+    with Image.open(image_path) as source_img:
+        img = source_img.convert("RGB")
+
+    with suppress_output(quiet_models):
+        yolo_results = perch_model.predict(
+            source=str(image_path),
+            imgsz=imgsz,
+            conf=conf,
+            verbose=False,
+        )
+
+    boxes = yolo_results[0].boxes
+    if boxes is None or len(boxes) == 0:
+        return result
+
+    confs = boxes.conf.cpu().numpy()
+    best_i = confs.argmax()
+    perch_conf = float(confs[best_i])
+    box = boxes.xyxy[best_i].cpu().numpy()
+    left, top, right, bottom = padded_box(box, img.size, pad)
+
     if right <= left or bottom <= top:
-        rows.append({
-            "file": img_path.name,
-            "perch_found": False,
-            "perch_conf": perch_conf,
-            "pred": None,
-            "eagle_prob": None,
-            "no_eagle_prob": None,
-            "crop_path": None,
-        })
-        continue
+        result["perch_conf"] = perch_conf
+        return result
 
     crop = img.crop((left, top, right, bottom))
-
-    crop_path = CROP_DIR / img_path.name
+    crop_path = unique_output_path(crop_dir, image_path)
     crop.save(crop_path)
 
-    pred_class, pred_idx, probs = eagle_model.predict(crop_path)
+    with suppress_output(quiet_models):
+        pred_class, pred_idx, probs = eagle_model.predict(crop_path)
 
     vocab = list(eagle_model.dls.vocab)
     prob_dict = {vocab[i]: float(probs[i]) for i in range(len(vocab))}
+    eagle_prob = prob_dict.get("eagle")
+    no_eagle_prob = prob_dict.get("no_eagle")
+    predicted_label = str(pred_class)
 
-    rows.append({
-        "file": img_path.name,
+    if annotated_dir is not None:
+        annotated_path = unique_output_path(annotated_dir, image_path)
+        label = f"{predicted_label} eagle={eagle_prob:.3f}" if eagle_prob is not None else predicted_label
+        save_annotated_image(img, (left, top, right, bottom), annotated_path, label)
+
+    result.update({
         "perch_found": True,
         "perch_conf": perch_conf,
-        "pred": str(pred_class),
-        "eagle_prob": prob_dict.get("eagle"),
-        "no_eagle_prob": prob_dict.get("no_eagle"),
+        "bbox_left": left,
+        "bbox_top": top,
+        "bbox_right": right,
+        "bbox_bottom": bottom,
         "crop_path": str(crop_path),
+        "predicted_label": predicted_label,
+        "eagle_prob": eagle_prob,
+        "no_eagle_prob": no_eagle_prob,
+        "eagle_present": bool(eagle_prob is not None and eagle_prob >= threshold),
     })
+    return result
 
-df = pd.DataFrame(rows)
-out_csv = OUT_DIR / "predictions.csv"
-df.to_csv(out_csv, index=False)
 
-print(df.head())
-print()
-print("Saved:", out_csv)
-print("Crops:", CROP_DIR)
-print(df["pred"].value_counts(dropna=False))
+def main():
+    args = parse_args()
+    source = project_path(args.source)
+    output_dir = project_path(args.output) if args.output else default_output_dir()
+    yolo_model_path = project_path(args.yolo_model)
+    classifier_path = project_path(args.classifier)
 
-# -----------------------
-# Simple evaluation
-# -----------------------
+    crop_dir = output_dir / "crops"
+    annotated_dir = output_dir / "annotated" if args.save_annotated else None
+    crop_dir.mkdir(parents=True, exist_ok=True)
+    if annotated_dir is not None:
+        annotated_dir.mkdir(parents=True, exist_ok=True)
 
-# infer actual class from folder name
-df["actual"] = SOURCE.name
+    files = iter_images(source, recursive=args.recursive)
+    if not files:
+        raise SystemExit(f"No supported images found in {source}")
 
-# remove rows with failed prediction
-eval_df = df.dropna(subset=["pred"]).copy()
+    if args.delete_source_after_crop:
+        print("WARNING: --delete-source-after-crop is enabled.")
+        print("Source images will be deleted after a crop is saved and the row is recorded.")
 
-if len(eval_df) > 0:
+    configure_matplotlib_cache()
 
-    accuracy = (eval_df["pred"] == eval_df["actual"]).mean()
+    from ultralytics import YOLO
+    from fastai.vision.all import load_learner
 
-    tp = ((eval_df["actual"] == "eagle") &
-          (eval_df["pred"] == "eagle")).sum()
+    print("YOLO model:", yolo_model_path)
+    print("Classifier:", classifier_path)
+    print("Images:", len(files))
+    print("Output:", output_dir)
 
-    tn = ((eval_df["actual"] == "no_eagle") &
-          (eval_df["pred"] == "no_eagle")).sum()
+    with suppress_output(args.model_output == "quiet"):
+        perch_model = YOLO(str(yolo_model_path))
+        eagle_model = load_learner(classifier_path)
 
-    fp = ((eval_df["actual"] == "no_eagle") &
-          (eval_df["pred"] == "eagle")).sum()
+    progress_disabled = {
+        "auto": None,
+        "on": False,
+        "off": True,
+    }[args.progress]
 
-    fn = ((eval_df["actual"] == "eagle") &
-          (eval_df["pred"] == "no_eagle")).sum()
+    rows = []
+    for image_path in tqdm(
+        files,
+        dynamic_ncols=True,
+        mininterval=0.5,
+        file=sys.stdout,
+        disable=progress_disabled,
+    ):
+        row = predict_image(
+            image_path=image_path,
+            perch_model=perch_model,
+            eagle_model=eagle_model,
+            crop_dir=crop_dir,
+            annotated_dir=annotated_dir,
+            conf=args.conf,
+            threshold=args.threshold,
+            pad=args.pad,
+            imgsz=args.imgsz,
+            quiet_models=args.model_output == "quiet",
+        )
+        rows.append(row)
 
-    precision = tp / (tp + fp) if (tp + fp) > 0 else 0
-    recall = tp / (tp + fn) if (tp + fn) > 0 else 0
+        if args.delete_source_after_crop and row["crop_path"]:
+            image_path.unlink()
 
-    print("\n====================")
-    print("Evaluation")
-    print("====================")
-    print(f"Images evaluated: {len(eval_df)}")
-    print(f"Accuracy:  {accuracy:.3f}")
-    print(f"Precision: {precision:.3f}")
-    print(f"Recall:    {recall:.3f}")
+    df = pd.DataFrame(rows)
+    out_csv = output_dir / "predictions.csv"
+    df.to_csv(out_csv, index=False)
 
-    print("\nConfusion Matrix")
-    print("----------------")
-    print(f"TP: {tp}")
-    print(f"TN: {tn}")
-    print(f"FP: {fp}")
-    print(f"FN: {fn}")
+    print()
+    print("Saved:", out_csv)
+    print("Crops:", crop_dir)
+    if annotated_dir is not None:
+        print("Annotated:", annotated_dir)
+    print("Images processed:", len(df))
+    print("Perches found:", int(df["perch_found"].sum()))
+    print("Eagles present:", int(df["eagle_present"].sum()))
 
-else:
-    print("No valid predictions to evaluate.")
+
+if __name__ == "__main__":
+    main()

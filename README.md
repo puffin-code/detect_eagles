@@ -8,7 +8,7 @@ The current pipeline is intentionally simple:
 2. Crop the highest-confidence perch region.
 3. Classify that crop with a fastai ResNet18 `eagle` / `no_eagle` classifier.
 
-This is an applied ML workspace for local experimentation on a Mac, not a production service.
+This is an applied ML workspace for local experimentation on a Mac, not a production service. The current application candidate is a batch inference pipeline: image or folder in, ROI crops plus `predictions.csv` out.
 
 ## Repository Layout
 
@@ -24,7 +24,7 @@ This is an applied ML workspace for local experimentation on a Mac, not a produc
 │   ├── eagle_detector_resnet18_roi.pkl
 │   └── yolo11n.pt
 ├── notebooks/            # exploratory notebook exports / experiments
-├── scripts/              # runnable project scripts
+├── scripts/              # runnable training, inference, and utility scripts
 └── runs/                 # generated training and prediction outputs
 ```
 
@@ -48,6 +48,21 @@ If PyTorch install resolution is awkward on Apple Silicon, install the current m
 - Trained YOLO perch detector: `runs/detect/train-2/weights/best.pt`
 
 Generated model checkpoints and prediction outputs are ignored by Git by default. Keep important trained artifacts backed up separately if needed.
+
+## Production Candidate Models
+
+The current application-oriented pipeline is:
+
+```text
+full image -> YOLO perch detector -> padded ROI crop -> fastai eagle/no_eagle classifier
+```
+
+Use these current candidate models:
+
+- YOLO perch detector: latest `runs/detect/train*/weights/best.pt` by modified time, or pass a specific `--yolo-model`.
+- Fastai ROI classifier: `models/eagle_detector_resnet18_auto_roi.pkl`.
+
+The inference script defaults to those paths where possible and writes timestamped runs under `runs/inference/`.
 
 ## Quick Start
 
@@ -84,23 +99,105 @@ python scripts/train_eagle_detector.py \
   --epochs 5
 ```
 
-Run two-stage inference:
+Run two-stage inference on a labeled folder for a quick local check:
 
 ```bash
 python scripts/predict_eagles_two_stage.py \
   --source data/pool/no_eagle \
-  --yolo-model runs/detect/train-2/weights/best.pt \
-  --fastai-model models/eagle_detector_resnet18_roi.pkl \
-  --output runs/two_stage_predictions
+  --output runs/inference/no_eagle_check \
+  --progress on
 ```
 
 The inference script writes:
 
-- `runs/two_stage_predictions/predictions.csv`
-- cropped perch images under `runs/two_stage_predictions/crops/`
+- `runs/inference/no_eagle_check/predictions.csv`
+- cropped perch images under `runs/inference/no_eagle_check/crops/`
+
+It does not copy full-size input images into the output folder. Annotated full-size images are saved only when `--save-annotated` is provided.
+
+## Run Inference On One Image
+
+```bash
+python scripts/predict_eagles_two_stage.py \
+  --source data/example.jpg \
+  --output runs/inference/single_image_test \
+  --threshold 0.5 \
+  --progress on
+```
+
+The CSV has one row per source image with:
+
+- `source_image`
+- `timestamp`
+- `perch_found`
+- `perch_conf`
+- `bbox_left`, `bbox_top`, `bbox_right`, `bbox_bottom`
+- `crop_path`
+- `predicted_label`
+- `eagle_prob`
+- `no_eagle_prob`
+- `eagle_present`
+
+`timestamp` comes from image EXIF date fields when available. If EXIF is missing, the script falls back to the file modified time.
+
+## Run Inference On A Folder
+
+```bash
+python scripts/predict_eagles_two_stage.py \
+  --source data/incoming \
+  --output runs/inference/incoming_batch \
+  --recursive \
+  --conf 0.1 \
+  --threshold 0.5 \
+  --pad 40 \
+  --progress on
+```
+
+Useful options:
+
+- `--source`: image file or folder.
+- `--output`: output folder. If omitted, uses `runs/inference/YYYYMMDD_HHMMSS`.
+- `--yolo-model`: YOLO perch detector checkpoint.
+- `--classifier`: fastai ROI classifier export.
+- `--save-annotated`: save full-size annotated images under `annotated/`.
+- `--delete-source-after-crop`: delete each source image after a crop is saved. This is off by default and should only be used after backing up raw images.
+- `--model-output on`: show YOLO/fastai terminal output for debugging.
+
+## Plot Eagle Presence Over Time
+
+```bash
+python scripts/plot_eagle_presence.py \
+  --input runs/inference/incoming_batch/predictions.csv
+```
+
+This writes:
+
+- `eagle_presence_vs_time.png`
+- `eagle_presence_by_hour.csv`
+
+To plot hourly detection rate instead of per-image detections:
+
+```bash
+python scripts/plot_eagle_presence.py \
+  --input runs/inference/incoming_batch/predictions.csv \
+  --aggregate-hour
+```
+
+The hourly summary CSV includes `total_images`, `eagle_detections`, and `detection_rate`.
+
+## Storage Management
+
+The application inference path is intentionally conservative with storage:
+
+- Full-size source images are read in place and are not copied into run outputs.
+- ROI crops are saved under `crops/`.
+- Annotated full-size images are saved only with `--save-annotated`.
+- Source image deletion requires the explicit `--delete-source-after-crop` flag and prints a warning.
+
+Before deleting old raw images or runs, confirm that important source images and model artifacts are backed up. Good cleanup targets are old exploratory prediction folders under `runs/`, stale annotated images, and duplicate raw-image staging folders. Avoid deleting `models/`, current `runs/detect/train*/weights/best.pt` checkpoints, or any raw images that are the only copy.
 
 ## Notes
 
 - Scripts can be run from the project root or another working directory because their defaults resolve relative to the repository root.
 - `data/`, `models/`, and `runs/` can get large quickly. The `.gitignore` is set up to avoid accidentally committing raw images, checkpoints, and generated predictions.
-- Keep notebooks for exploration, but prefer putting repeatable workflows in `scripts/`.
+- Keep notebooks for exploration, training scripts for model work, and `scripts/predict_eagles_two_stage.py` plus `scripts/plot_eagle_presence.py` for the application-facing batch pipeline.
