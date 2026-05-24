@@ -169,23 +169,31 @@ Useful options:
 
 ```bash
 python scripts/plot_eagle_presence.py \
-  --input runs/inference/incoming_batch/predictions.csv
+  --input runs/inference/incoming_batch/predictions.csv \
+  --output-dir runs/inference/incoming_batch/plots
 ```
 
 This writes:
 
-- `eagle_presence_vs_time.png`
-- `eagle_presence_by_hour.csv`
+- `runs/inference/incoming_batch/plots/eagle_presence_vs_time.png`
+- `runs/inference/incoming_batch/plots/eagle_presence_daily_overlay.png`
+- `runs/inference/incoming_batch/plots/eagle_occupancy_bars_by_day.png`
+- `runs/inference/incoming_batch/plots/eagle_presence_by_5min.csv`
 
-To plot hourly detection rate instead of per-image detections:
+To plot 5-minute detection rate instead of per-image detections:
 
 ```bash
 python scripts/plot_eagle_presence.py \
   --input runs/inference/incoming_batch/predictions.csv \
+  --output-dir runs/inference/incoming_batch/plots \
   --aggregate-hour
 ```
 
-The hourly summary CSV includes `total_images`, `eagle_detections`, and `detection_rate`.
+The binned summary CSV includes `total_images`, `eagle_detections`, and `detection_rate`. Five-minute bins are the default; use `--bin-minutes` to choose a different bin size.
+
+The daily overlay plot uses a single 24-hour x-axis and a different color for each date, which makes it easier to compare eagle occupancy patterns across days.
+
+The occupancy bars plot uses one y-axis row per day. Blue bars show bins where an eagle was detected, and the thin gray track below them shows bins where images were observed.
 
 ## Storage Management
 
