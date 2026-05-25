@@ -56,17 +56,7 @@ def configure_matplotlib_cache():
 
 
 def latest_yolo_model():
-    if DEFAULT_YOLO_MODEL.exists():
-        return DEFAULT_YOLO_MODEL
-
-    candidates = sorted(
-        (PROJECT_ROOT / "runs" / "detect").glob("train*/weights/best.pt"),
-        key=lambda path: path.stat().st_mtime,
-        reverse=True,
-    )
-    if candidates:
-        return candidates[0]
-    return PROJECT_ROOT / "runs" / "detect" / "train-2" / "weights" / "best.pt"
+    return DEFAULT_YOLO_MODEL
 
 
 def require_file(path, label):

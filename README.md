@@ -101,15 +101,14 @@ Train or refresh the fastai ROI classifier:
 ```bash
 python scripts/train_eagle_detector.py \
   --data data/auto_roi_pool \
-  --output models/eagle_detector_resnet18_auto_roi.pkl \
+  --output models/eagle_classifier_resnet18_auto_roi.pkl \
   --epochs 5
 ```
 
-After retraining a production candidate, copy promoted artifacts into `models/`:
+After retraining a YOLO production candidate, copy the promoted checkpoint into `models/`:
 
 ```bash
 cp runs/detect/train/weights/best.pt models/perch_detector_yolo11n_best.pt
-cp models/eagle_detector_resnet18_auto_roi.pkl models/eagle_classifier_resnet18_auto_roi.pkl
 ```
 
 Run two-stage inference on a labeled folder for a quick local check:

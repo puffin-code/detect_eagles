@@ -8,7 +8,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 SOURCE = PROJECT_ROOT / "data/pool"
 OUT = PROJECT_ROOT / "data/auto_roi_pool"
-YOLO_MODEL = PROJECT_ROOT / "runs/detect/train-2/weights/best.pt"
+YOLO_MODEL = PROJECT_ROOT / "models/perch_detector_yolo11n_best.pt"
 
 PAD = 60
 CONF = 0.10

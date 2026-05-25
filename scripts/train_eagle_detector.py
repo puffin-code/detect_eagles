@@ -3,12 +3,13 @@ from pathlib import Path
 import argparse
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_MODEL_OUTPUT = PROJECT_ROOT / "models/eagle_classifier_resnet18_auto_roi.pkl"
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Train the fastai ResNet18 ROI eagle classifier.")
     parser.add_argument("--data", type=Path, default=PROJECT_ROOT / "data/auto_roi_pool")
-    parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "models/eagle_detector_resnet18_auto_roi.pkl")
+    parser.add_argument("--output", type=Path, default=DEFAULT_MODEL_OUTPUT)
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--show-batch", action="store_true")
