@@ -11,6 +11,9 @@ from PIL import ExifTags, Image, ImageDraw
 from tqdm import tqdm
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+MODEL_DIR = PROJECT_ROOT / "models"
+DEFAULT_YOLO_MODEL = MODEL_DIR / "perch_detector_yolo11n_best.pt"
+DEFAULT_CLASSIFIER = MODEL_DIR / "eagle_classifier_resnet18_auto_roi.pkl"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 EXIF_DATETIME_TAGS = {
     "DateTimeOriginal",
@@ -53,6 +56,9 @@ def configure_matplotlib_cache():
 
 
 def latest_yolo_model():
+    if DEFAULT_YOLO_MODEL.exists():
+        return DEFAULT_YOLO_MODEL
+
     candidates = sorted(
         (PROJECT_ROOT / "runs" / "detect").glob("train*/weights/best.pt"),
         key=lambda path: path.stat().st_mtime,
@@ -63,6 +69,16 @@ def latest_yolo_model():
     return PROJECT_ROOT / "runs" / "detect" / "train-2" / "weights" / "best.pt"
 
 
+def require_file(path, label):
+    if path.exists():
+        return
+
+    raise SystemExit(
+        f"{label} not found: {path}\n"
+        "Restore the file from backup, choose another path, or retrain the model."
+    )
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Run YOLO perch detection followed by fastai ROI eagle classification."
@@ -70,13 +86,23 @@ def parse_args():
     parser.add_argument("--source", type=Path, required=True, help="Image file or folder of images.")
     parser.add_argument("--output", type=Path, default=None, help="Output folder. Defaults to runs/inference/YYYYMMDD_HHMMSS.")
     parser.add_argument("--yolo-model", type=Path, default=latest_yolo_model())
-    parser.add_argument("--classifier", type=Path, default=PROJECT_ROOT / "models/eagle_detector_resnet18_auto_roi.pkl")
+    parser.add_argument("--classifier", type=Path, default=DEFAULT_CLASSIFIER)
     parser.add_argument("--conf", type=float, default=0.1, help="YOLO perch detection confidence threshold.")
     parser.add_argument("--threshold", type=float, default=0.5, help="Eagle probability threshold for eagle_present.")
     parser.add_argument("--pad", type=int, default=40, help="Pixels to pad around the detected perch box.")
     parser.add_argument("--imgsz", type=int, default=640, help="YOLO inference image size.")
     parser.add_argument("--save-annotated", action="store_true", help="Save full-size images with the selected perch box drawn.")
     parser.add_argument("--recursive", action="store_true", help="Process image folders recursively.")
+    parser.add_argument(
+        "--follow-symlinks",
+        action="store_true",
+        help="When processing recursively, descend into symlinked directories.",
+    )
+    parser.add_argument(
+        "--skip-existing",
+        action="store_true",
+        help="Skip source images already present in the output predictions.csv and append only new rows.",
+    )
     parser.add_argument(
         "--delete-source-after-crop",
         action="store_true",
@@ -87,7 +113,7 @@ def parse_args():
     return parser.parse_args()
 
 
-def iter_images(source, recursive=False):
+def iter_images(source, recursive=False, follow_symlinks=False):
     if source.is_file():
         if source.suffix.lower() not in IMAGE_SUFFIXES:
             raise ValueError(f"Unsupported image file type: {source}")
@@ -96,11 +122,37 @@ def iter_images(source, recursive=False):
     if not source.is_dir():
         raise FileNotFoundError(f"Source does not exist: {source}")
 
+    if recursive and follow_symlinks:
+        files = []
+        for root, dirs, names in os.walk(source, followlinks=True):
+            dirs.sort()
+            for name in sorted(names):
+                path = Path(root) / name
+                if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES:
+                    files.append(path)
+        return files
+
     pattern = "**/*" if recursive else "*"
     return sorted(
         path for path in source.glob(pattern)
         if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
     )
+
+
+def source_image_value(image_path):
+    return str(image_path)
+
+
+def load_existing_predictions(out_csv):
+    if not out_csv.exists():
+        return pd.DataFrame()
+    return pd.read_csv(out_csv)
+
+
+def existing_source_images(existing_df):
+    if existing_df.empty or "source_image" not in existing_df.columns:
+        return set()
+    return set(existing_df["source_image"].dropna().astype(str))
 
 
 def parse_exif_datetime(value):
@@ -135,7 +187,7 @@ def image_timestamp(image_path):
 
 def empty_result(image_path):
     return {
-        "source_image": str(image_path),
+        "source_image": source_image_value(image_path),
         "timestamp": image_timestamp(image_path),
         "perch_found": False,
         "perch_conf": None,
@@ -265,16 +317,28 @@ def main():
     output_dir = project_path(args.output) if args.output else default_output_dir()
     yolo_model_path = project_path(args.yolo_model)
     classifier_path = project_path(args.classifier)
+    require_file(yolo_model_path, "YOLO model")
+    require_file(classifier_path, "Classifier")
 
     crop_dir = output_dir / "crops"
+    out_csv = output_dir / "predictions.csv"
     annotated_dir = output_dir / "annotated" if args.save_annotated else None
     crop_dir.mkdir(parents=True, exist_ok=True)
     if annotated_dir is not None:
         annotated_dir.mkdir(parents=True, exist_ok=True)
 
-    files = iter_images(source, recursive=args.recursive)
+    files = iter_images(source, recursive=args.recursive, follow_symlinks=args.follow_symlinks)
     if not files:
         raise SystemExit(f"No supported images found in {source}")
+
+    existing_df = load_existing_predictions(out_csv)
+    if args.skip_existing:
+        seen_sources = existing_source_images(existing_df)
+        original_count = len(files)
+        files = [path for path in files if source_image_value(path) not in seen_sources]
+        skipped_count = original_count - len(files)
+    else:
+        skipped_count = 0
 
     if args.delete_source_after_crop:
         print("WARNING: --delete-source-after-crop is enabled.")
@@ -287,8 +351,16 @@ def main():
 
     print("YOLO model:", yolo_model_path)
     print("Classifier:", classifier_path)
-    print("Images:", len(files))
+    print("Images found:", len(files) + skipped_count)
+    if args.skip_existing:
+        print("Images skipped:", skipped_count)
+    print("Images to process:", len(files))
     print("Output:", output_dir)
+
+    if not files:
+        print("No new images to process.")
+        print("Existing predictions:", out_csv)
+        return
 
     with suppress_output(args.model_output == "quiet"):
         perch_model = YOLO(str(yolo_model_path))
@@ -325,8 +397,11 @@ def main():
         if args.delete_source_after_crop and row["crop_path"]:
             image_path.unlink()
 
-    df = pd.DataFrame(rows)
-    out_csv = output_dir / "predictions.csv"
+    new_df = pd.DataFrame(rows)
+    if args.skip_existing and not existing_df.empty:
+        df = pd.concat([existing_df, new_df], ignore_index=True)
+    else:
+        df = new_df
     df.to_csv(out_csv, index=False)
 
     print()
@@ -334,9 +409,11 @@ def main():
     print("Crops:", crop_dir)
     if annotated_dir is not None:
         print("Annotated:", annotated_dir)
-    print("Images processed:", len(df))
-    print("Perches found:", int(df["perch_found"].sum()))
-    print("Eagles present:", int(df["eagle_present"].sum()))
+    print("Images processed this run:", len(new_df))
+    if args.skip_existing:
+        print("Total prediction rows:", len(df))
+    print("Perches found this run:", int(new_df["perch_found"].sum()))
+    print("Eagles present this run:", int(new_df["eagle_present"].sum()))
 
 
 if __name__ == "__main__":

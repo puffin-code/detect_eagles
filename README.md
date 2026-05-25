@@ -23,6 +23,8 @@ This is an applied ML workspace for local experimentation on a Mac, not a produc
 │   ├── eagle_detector_resnet18.pkl
 │   ├── eagle_detector_resnet18_roi.pkl
 │   ├── eagle_detector_resnet18_auto_roi.pkl
+│   ├── eagle_classifier_resnet18_auto_roi.pkl
+│   ├── perch_detector_yolo11n_best.pt
 │   └── yolo11n.pt
 ├── notebooks/            # exploratory notebook exports / experiments
 ├── scripts/              # runnable training, inference, and utility scripts
@@ -47,7 +49,9 @@ If PyTorch install resolution is awkward on Apple Silicon, install the current m
 - Current fastai auto-ROI classifier export: `models/eagle_detector_resnet18_auto_roi.pkl`
 - Older/manual ROI classifier export, if present: `models/eagle_detector_resnet18_roi.pkl`
 - YOLO base checkpoint: `models/yolo11n.pt`
-- Trained YOLO perch detector: `runs/detect/train-2/weights/best.pt`
+- Production YOLO perch detector: `models/perch_detector_yolo11n_best.pt`
+- Production fastai ROI classifier: `models/eagle_classifier_resnet18_auto_roi.pkl`
+- Latest retrained YOLO perch detector, before promotion: `runs/detect/train/weights/best.pt`
 
 Generated model checkpoints and prediction outputs are ignored by Git by default. Keep important trained artifacts backed up separately if needed.
 
@@ -61,10 +65,10 @@ full image -> YOLO perch detector -> padded ROI crop -> fastai eagle/no_eagle cl
 
 Use these current candidate models:
 
-- YOLO perch detector: latest `runs/detect/train*/weights/best.pt` by modified time, or pass a specific `--yolo-model`.
-- Fastai ROI classifier: `models/eagle_detector_resnet18_auto_roi.pkl`.
+- YOLO perch detector: `models/perch_detector_yolo11n_best.pt`.
+- Fastai ROI classifier: `models/eagle_classifier_resnet18_auto_roi.pkl`.
 
-The inference script defaults to those paths where possible and writes timestamped runs under `runs/inference/`.
+The inference script defaults to those paths and writes timestamped runs under `runs/inference/`.
 
 ## Quick Start
 
@@ -99,6 +103,13 @@ python scripts/train_eagle_detector.py \
   --data data/auto_roi_pool \
   --output models/eagle_detector_resnet18_auto_roi.pkl \
   --epochs 5
+```
+
+After retraining a production candidate, copy promoted artifacts into `models/`:
+
+```bash
+cp runs/detect/train/weights/best.pt models/perch_detector_yolo11n_best.pt
+cp models/eagle_detector_resnet18_auto_roi.pkl models/eagle_classifier_resnet18_auto_roi.pkl
 ```
 
 Run two-stage inference on a labeled folder for a quick local check:
@@ -159,9 +170,11 @@ Useful options:
 
 - `--source`: image file or folder.
 - `--output`: output folder. If omitted, uses `runs/inference/YYYYMMDD_HHMMSS`.
-- `--yolo-model`: YOLO perch detector checkpoint.
-- `--classifier`: fastai ROI classifier export.
+- `--yolo-model`: YOLO perch detector checkpoint. Defaults to `models/perch_detector_yolo11n_best.pt`.
+- `--classifier`: fastai ROI classifier export. Defaults to `models/eagle_classifier_resnet18_auto_roi.pkl`.
 - `--save-annotated`: save full-size annotated images under `annotated/`.
+- `--follow-symlinks`: with `--recursive`, descend into symlinked folders such as a mounted camera folder.
+- `--skip-existing`: read the output `predictions.csv`, skip images already listed in `source_image`, and append only new rows.
 - `--delete-source-after-crop`: delete each source image after a crop is saved. This is off by default and should only be used after backing up raw images.
 - `--model-output on`: show YOLO/fastai terminal output for debugging.
 
