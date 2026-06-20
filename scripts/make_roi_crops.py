@@ -5,11 +5,12 @@ import cv2
 import random
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+CLASS_NAMES = ["na", "no_eagle", "one_eagle", "two_eagles"]
 
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Interactively crop perch ROIs from labeled eagle/no_eagle images."
+        description="Interactively crop perch ROIs from labeled 4-class eagle count images."
     )
     parser.add_argument("--source", type=Path, default=PROJECT_ROOT / "data/pool")
     parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "data/roi_pool")
@@ -23,7 +24,7 @@ src = args.source
 dst = args.output
 coord_file = dst / "roi_coords.csv"
 
-classes = ["eagle", "no_eagle"]
+classes = CLASS_NAMES
 
 for cls in classes:
     (dst / cls).mkdir(parents=True, exist_ok=True)
@@ -34,10 +35,13 @@ for cls in classes:
 
 all_files = []
 for cls in classes:
+    class_dir = src / cls
+    if not class_dir.exists():
+        continue
     all_files.extend([
-        p for p in (src / cls).iterdir()
+        p for p in class_dir.iterdir()
         if p.is_file() or p.is_symlink()
-        if p.suffix.lower() in [".jpg", ".jpeg"]
+        if p.suffix.lower() in [".jpg", ".jpeg", ".JPG"]
     ])
 
 # skip files already cropped

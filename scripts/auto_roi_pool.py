@@ -5,6 +5,7 @@ import pandas as pd
 from tqdm import tqdm
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+CLASS_NAMES = ["na", "no_eagle", "one_eagle", "two_eagles"]
 
 SOURCE = PROJECT_ROOT / "data/pool"
 OUT = PROJECT_ROOT / "data/auto_roi_pool"
@@ -17,11 +18,16 @@ model = YOLO(str(YOLO_MODEL))
 
 rows = []
 
-for cls in ["eagle", "no_eagle"]:
+for cls in CLASS_NAMES:
     (OUT / cls).mkdir(parents=True, exist_ok=True)
 
+    source_class_dir = SOURCE / cls
+    if not source_class_dir.exists():
+        print(cls, "0 (missing source folder)")
+        continue
+
     files = sorted([
-        p for p in (SOURCE / cls).iterdir()
+        p for p in source_class_dir.iterdir()
         if p.suffix.lower() in [".jpg", ".jpeg"]
     ])
 

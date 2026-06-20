@@ -6,10 +6,11 @@ random.seed(42)
 
 src = Path("../data/pool")
 dst = Path("../data/pool_balanced")
+classes = ["na", "no_eagle", "one_eagle", "two_eagles"]
 
 max_per_session_class = 40
 
-for cls in ["eagle", "no_eagle"]:
+for cls in classes:
     (dst / cls).mkdir(parents=True, exist_ok=True)
 
     # clear old symlinks
@@ -17,7 +18,12 @@ for cls in ["eagle", "no_eagle"]:
         if p.is_symlink():
             p.unlink()
 
-    files = list((src / cls).glob("*"))
+    class_dir = src / cls
+    if not class_dir.exists():
+        print(cls, "input: 0 kept: 0 (missing source folder)")
+        continue
+
+    files = list(class_dir.glob("*"))
 
     groups = {}
     for f in files:

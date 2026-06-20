@@ -2,11 +2,12 @@ from pathlib import Path
 import argparse
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+CLASS_NAMES = ["na", "no_eagle", "one_eagle", "two_eagles"]
 
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Create data/pool symlinks from data/labeled_* class folders."
+        description="Create data/pool symlinks from data/labeled_* 4-class folders."
     )
     parser.add_argument("--source-root", type=Path, default=PROJECT_ROOT / "data")
     parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "data/pool")
@@ -16,7 +17,7 @@ def parse_args():
 def main():
     args = parse_args()
 
-    for cls in ["eagle", "no_eagle"]:
+    for cls in CLASS_NAMES:
         out = args.output / cls
         out.mkdir(parents=True, exist_ok=True)
 

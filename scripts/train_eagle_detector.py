@@ -3,11 +3,12 @@ from pathlib import Path
 import argparse
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_MODEL_OUTPUT = PROJECT_ROOT / "models/eagle_classifier_resnet18_auto_roi.pkl"
+DEFAULT_MODEL_OUTPUT = PROJECT_ROOT / "models/eagle_count_resnet18_auto_roi.pkl"
+CLASS_NAMES = ["na", "no_eagle", "one_eagle", "two_eagles"]
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Train the fastai ResNet18 ROI eagle classifier.")
+    parser = argparse.ArgumentParser(description="Train the fastai ResNet18 4-class ROI eagle count classifier.")
     parser.add_argument("--data", type=Path, default=PROJECT_ROOT / "data/auto_roi_pool")
     parser.add_argument("--output", type=Path, default=DEFAULT_MODEL_OUTPUT)
     parser.add_argument("--epochs", type=int, default=5)
@@ -119,8 +120,7 @@ if args.inspect:
             "pred": str(pred),
             "correct": str(pred) == actual,
             "loss": float(losses[rank - 1]),
-            "eagle_prob": prob_dict.get("eagle"),
-            "no_eagle_prob": prob_dict.get("no_eagle"),
+            **{f"{class_name}_prob": prob_dict.get(class_name) for class_name in CLASS_NAMES},
         })
 
     df = pd.DataFrame(rows)

@@ -10,6 +10,7 @@ defaults.device = torch.device("cpu")
 print("cwd:", Path.cwd())
 
 path = Path("../data/roi_pool/")
+CLASS_NAMES = ["na", "no_eagle", "one_eagle", "two_eagles"]
 
 print("path exists:", path.exists())
 
@@ -109,8 +110,8 @@ for i in idxs[:20]:
 # -----------------------
 # Save
 # -----------------------
-learn.export("eagle_detector_resnet18_roi.pkl")
-print("Saved model to eagle_detector_resnet18_roi.pkl")
+learn.export("eagle_count_resnet18_auto_roi.pkl")
+print("Saved model to eagle_count_resnet18_auto_roi.pkl")
 # %%
 
 #test on images from days after the training model was done
@@ -122,7 +123,7 @@ from tqdm import tqdm
 
 defaults.device = torch.device("cpu")
 # %%
-learn = load_learner("eagle_detector_resnet18.pkl")
+learn = load_learner("../models/eagle_count_resnet18_auto_roi.pkl")
 # %%
 holdout_path = Path("../data/holdout_manual")
 
@@ -137,13 +138,15 @@ for f in tqdm(files, miniters=25):
     pred_class, pred_idx, probs = learn.predict(f)
 
     true_class = f.parent.name
+    vocab = list(learn.dls.vocab)
+    prob_dict = {vocab[i]: float(probs[i]) for i in range(len(vocab))}
 
     results.append({
         "file": f.name,
         "true": true_class,
         "pred": str(pred_class),
-        "eagle_prob": float(probs[0]),
-        "no_eagle_prob": float(probs[1]),
+        "pred_probability": float(probs[int(pred_idx)]),
+        **{f"{class_name}_prob": prob_dict.get(class_name) for class_name in CLASS_NAMES},
         "correct": true_class == str(pred_class)
     })
 
@@ -161,7 +164,7 @@ print(f"Holdout accuracy: {accuracy:.3f}")
 pd.crosstab(df["true"], df["pred"])
 
 # %%
-df["confidence"] = df[["eagle_prob", "no_eagle_prob"]].max(axis=1)
+df["confidence"] = df[[f"{class_name}_prob" for class_name in CLASS_NAMES]].max(axis=1)
 
 df.sort_values("confidence").head(20)
 
